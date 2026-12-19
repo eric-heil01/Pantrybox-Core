@@ -1,4 +1,5 @@
 """In-memory Grocy HTTP fixture: no network, credentials, or real household data."""
+from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 import json
@@ -47,13 +48,27 @@ class MockGrocy:
         self.requests = []
         self.failure = None
         self.next_id = 103
-        self.config = {'FEATURE_FLAG_STOCK': True, 'FEATURE_FLAG_STOCK_LOCATION_TRACKING': True, 'FEATURE_FLAG_STOCK_BEST_BEFORE_DATE_TRACKING': True}
+        self.config = {
+            'FEATURE_FLAG_STOCK': True,
+            'FEATURE_FLAG_STOCK_LOCATION_TRACKING': True,
+            'FEATURE_FLAG_STOCK_BEST_BEFORE_DATE_TRACKING': True,
+            'FEATURE_FLAG_STOCK_PRODUCT_FREEZING': True,
+        }
         self.stock = [
-            {'id': 201, 'product_id': 10, 'amount': 2, 'location_id': 1, 'best_before_date': '2030-12-01', 'purchased_date': '2026-01-01', 'stock_id': 'batch-fridge', 'open': 0, 'note': 'First batch'},
-            {'id': 202, 'product_id': 10, 'amount': 1, 'location_id': 2, 'best_before_date': '2031-01-01', 'purchased_date': '2026-02-01', 'stock_id': 'batch-cupboard', 'open': 1, 'note': 'Second batch'},
+            {'id': 201, 'product_id': 10, 'amount': 2, 'location_id': 1, 'best_before_date': '2030-12-01', 'purchased_date': '2026-01-01', 'stock_id': 'batch-fridge', 'open': 0, 'opened_date': None, 'price': 3.5, 'shopping_location_id': None, 'note': 'First batch'},
+            {'id': 202, 'product_id': 10, 'amount': 1, 'location_id': 2, 'best_before_date': '2031-01-01', 'purchased_date': '2026-02-01', 'stock_id': 'batch-cupboard', 'open': 1, 'opened_date': '2026-02-05', 'price': 4.0, 'shopping_location_id': None, 'note': 'Second batch'},
         ]
+        self.stock_log = []
         for product in self.products:
-            product.update(enable_tare_weight_handling=0, no_own_stock=0, due_type=1, not_check_stock_fulfillment_for_recipes=0)
+            product.update(
+                enable_tare_weight_handling=0,
+                no_own_stock=0,
+                due_type=1,
+                not_check_stock_fulfillment_for_recipes=0,
+                default_best_before_days_after_freezing=0,
+                default_best_before_days_after_thawing=0,
+                should_not_be_frozen=0,
+            )
 
     def __call__(self, request):
         path = request.url.path.removeprefix('/api/')
@@ -92,6 +107,8 @@ class MockGrocy:
                 if record['amount'] == 0:
                     self.stock.remove(record)
                 return httpx.Response(200, json=[dict(product_id=identifier, transaction_id='mock-consume', transaction_type='consume', amount=-payload['amount'], stock_id=payload['stock_entry_id'], location_id=payload['location_id'])])
+            if request.method == 'POST' and path.endswith('/transfer'):
+                return self._transfer_stock(identifier, payload)
         if path == 'objects/shopping_lists':
             return httpx.Response(200, json=self.lists)
         if path == 'user/settings':
@@ -309,6 +326,133 @@ class MockGrocy:
                 self.meals.remove(record)
                 return httpx.Response(204)
         raise AssertionError(f'Unexpected upstream call: {request.method} {path}')
+
+    def _transfer_stock(self, product_id: int, payload: dict):
+        """Mirror Grocy v4.5.0 StockService::TransferProduct faithfully."""
+        product = next(
+            (p for p in self.products if int(p['id']) == product_id and str(p.get('active', 1)) in ('1', 'True', 'true')),
+            None,
+        )
+        if product is None:
+            return httpx.Response(400, json={'error_message': 'Product does not exist or is inactive'})
+        if str(product.get('enable_tare_weight_handling', 0)) in ('1', 'True', 'true'):
+            return httpx.Response(400, json={'error_message': 'Transferring tare weight enabled products is not yet possible'})
+
+        loc_from_id = int(payload['location_id_from'])
+        loc_to_id = int(payload['location_id_to'])
+        loc_from = next(
+            (l for l in self.locations if int(l['id']) == loc_from_id and str(l.get('active', 1)) in ('1', 'True', 'true')),
+            None,
+        )
+        if loc_from is None:
+            return httpx.Response(400, json={'error_message': 'Source location does not exist'})
+        loc_to = next(
+            (l for l in self.locations if int(l['id']) == loc_to_id and str(l.get('active', 1)) in ('1', 'True', 'true')),
+            None,
+        )
+        if loc_to is None:
+            return httpx.Response(400, json={'error_message': 'Destination location does not exist'})
+
+        remaining = Decimal(str(payload['amount']))
+        at_source = [r for r in self.stock if int(r['product_id']) == product_id and r.get('location_id') == loc_from_id]
+        total_at_source = sum((Decimal(str(r['amount'])) for r in at_source), Decimal(0))
+        if remaining > total_at_source:
+            return httpx.Response(
+                400,
+                json={'error_message': 'Amount to be transferred cannot be > current stock amount at the source location'},
+            )
+
+        specific_id = payload.get('stock_entry_id') or 'default'
+        potential = [r for r in at_source if r.get('stock_id') == specific_id] if specific_id != 'default' else list(at_source)
+
+        transaction_id = f'mock-transfer-{self.next_id}'
+        self.next_id += 1
+        logs = []
+        freezing_enabled = bool(self.config.get('FEATURE_FLAG_STOCK_PRODUCT_FREEZING', False))
+        from_freezer = str(loc_from.get('is_freezer', 0)) in ('1', 'True', 'true')
+        to_freezer = str(loc_to.get('is_freezer', 0)) in ('1', 'True', 'true')
+        freeze_days = int(product.get('default_best_before_days_after_freezing', 0) or 0)
+        thaw_days = int(product.get('default_best_before_days_after_thawing', 0) or 0)
+        today = date.today()
+
+        for entry in potential:
+            if remaining == 0:
+                break
+            entry_amount = Decimal(str(entry['amount']))
+            new_bbd = entry.get('best_before_date')
+            if freezing_enabled:
+                if not from_freezer and to_freezer and (freeze_days > 0 or freeze_days == -1):
+                    new_bbd = '2999-12-31' if freeze_days == -1 else (today + timedelta(days=freeze_days)).isoformat()
+                elif from_freezer and not to_freezer and thaw_days > 0:
+                    new_bbd = (today + timedelta(days=thaw_days)).isoformat()
+
+            correlation_id = f'corr-{self.next_id}'
+            self.next_id += 1
+            moved = entry_amount if remaining >= entry_amount else remaining
+            log_from = {
+                'id': self.next_id,
+                'product_id': product_id,
+                'amount': float(-moved),
+                'best_before_date': entry.get('best_before_date'),
+                'purchased_date': entry.get('purchased_date'),
+                'stock_id': entry.get('stock_id'),
+                'transaction_type': 'transfer_from',
+                'price': entry.get('price'),
+                'opened_date': entry.get('opened_date'),
+                'location_id': loc_from_id,
+                'shopping_location_id': entry.get('shopping_location_id'),
+                'correlation_id': correlation_id,
+                'transaction_id': transaction_id,
+                'note': entry.get('note'),
+            }
+            self.next_id += 1
+            log_to = {
+                'id': self.next_id,
+                'product_id': product_id,
+                'amount': float(moved),
+                'best_before_date': new_bbd,
+                'purchased_date': entry.get('purchased_date'),
+                'stock_id': entry.get('stock_id'),
+                'transaction_type': 'transfer_to',
+                'price': entry.get('price'),
+                'opened_date': entry.get('opened_date'),
+                'location_id': loc_to_id,
+                'shopping_location_id': entry.get('shopping_location_id'),
+                'correlation_id': correlation_id,
+                'transaction_id': transaction_id,
+                'note': entry.get('note'),
+            }
+            self.next_id += 1
+            logs.extend([log_from, log_to])
+            self.stock_log.extend([log_from, log_to])
+
+            if remaining >= entry_amount:
+                entry['location_id'] = loc_to_id
+                entry['best_before_date'] = new_bbd
+                remaining -= entry_amount
+            else:
+                entry['amount'] = float(entry_amount - remaining)
+                new_row = {
+                    'id': self.next_id,
+                    'product_id': product_id,
+                    'amount': float(remaining),
+                    'best_before_date': new_bbd,
+                    'purchased_date': entry.get('purchased_date'),
+                    'stock_id': entry.get('stock_id'),
+                    'price': entry.get('price'),
+                    'location_id': loc_to_id,
+                    'shopping_location_id': entry.get('shopping_location_id'),
+                    'open': entry.get('open', 0),
+                    'opened_date': entry.get('opened_date'),
+                    'note': entry.get('note'),
+                }
+                self.next_id += 1
+                self.stock.append(new_row)
+                remaining = Decimal(0)
+
+        if not logs:
+            return httpx.Response(400, json={'error_message': 'No transaction was found by the given transaction id'})
+        return httpx.Response(200, json=logs)
 
     def _current_stock_rows(self):
         """Mirror Grocy 4.5.0 GET /api/stock (stock_current / products_resolved)."""

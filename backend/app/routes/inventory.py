@@ -5,7 +5,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from app.routes.groceries import Client, PositivePath
 from app.grocery_models import MutationResult
-from app.inventory_models import InventoryOverview, StockDetails, StockAdd, StockConsume
+from app.inventory_models import (
+    InventoryOverview,
+    StockAdd,
+    StockConsume,
+    StockDetails,
+    StockTransfer,
+    StockTransferPreview,
+    StockTransferResult,
+)
 from app.inventory import InventoryService
 
 class InventoryRoute(APIRoute):
@@ -42,3 +50,15 @@ async def consume(product_id: PositivePath, change: StockConsume, client: Client
     async with lock:
         await InventoryService(client).consume(product_id, change)
     return MutationResult()
+
+
+@router.post('/products/{product_id}/transfer/preview', response_model=StockTransferPreview)
+async def preview_transfer(product_id: PositivePath, change: StockTransfer, client: Client):
+    return await InventoryService(client).preview_transfer(product_id, change)
+
+
+@router.post('/products/{product_id}/transfer', response_model=StockTransferResult)
+async def transfer(product_id: PositivePath, change: StockTransfer, client: Client, request: Request):
+    lock = request.app.state.inventory_locks.setdefault(product_id, asyncio.Lock())
+    async with lock:
+        return await InventoryService(client).transfer(product_id, change)

@@ -188,7 +188,8 @@ test('missing household setup explains why creation is unavailable', async ({ pa
   await page.route('**/api/product-catalog/options', route => route.fulfill({ json:{ units:[],locations:[] } }))
   await openProducts(page)
   await page.getByRole('button', { name: 'New food', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('administrator needs to add')
+  await expect(page.getByRole('alert')).toContainText('Add a measurement to use for inventory.')
+  await expect(page.getByRole('alert')).toContainText('Add a storage location')
   await expect(page.getByRole('button', { name:'Save product', exact:true })).toBeDisabled()
 })
 

@@ -93,19 +93,20 @@ export default function ProductForm({
       : []
   const exact = matches.some(p => key(p.name) === key(name))
   const locationMetaById = new Map((locations ?? []).map(item => [item.id, item]))
-  const selectableLocations = locations
-    ? locations.filter(item => item.active || String(item.id) === location || item.id === product?.location_id)
-    : setup.locations.map(item => ({
-        id: item.id,
-        name: item.name,
-        description: null,
-        is_freezer: false,
-        active: true,
-        version: '',
-      }))
-  const activeLocationCount = locations
-    ? locations.filter(item => item.active).length
-    : setup.locations.length
+  const selectableLocations = setup.locations
+    .map(
+      item =>
+        locationMetaById.get(item.id) ?? {
+          id: item.id,
+          name: item.name,
+          description: null,
+          is_freezer: false,
+          active: true,
+          version: '',
+        },
+    )
+    .filter(item => item.active || String(item.id) === location || item.id === product?.location_id)
+  const activeLocationCount = selectableLocations.filter(item => item.active).length
   const selectedLocationMeta = location ? locationMetaById.get(Number(location)) ?? null : null
   const hasMissingAssignedLocation = Boolean(
     product?.location_id &&
