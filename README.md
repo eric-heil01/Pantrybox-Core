@@ -6,6 +6,28 @@ Pantrybox is a mobile-friendly, self-hosted web app for keeping track of groceri
 
 Pantrybox-Core is the open-source software component of Pantrybox. You can install it yourself on a compatible computer or server.
 
+## See Pantrybox in action
+
+![Desktop household dashboard showing meals, shopping and pantry status](docs/images/dashboard-desktop.png)
+
+<details>
+<summary>More screenshots (mobile, groceries, pantry and meal planner)</summary>
+
+<table>
+<tr><td><b>Mobile dashboard</b></td><td><b>Shopping list</b></td></tr>
+<tr><td><img src="docs/images/dashboard-mobile.png" width="270" alt="Mobile home dashboard"></td><td><img src="docs/images/groceries.png" width="600" alt="Desktop shopping list"></td></tr>
+<tr><td colspan="2"><b>Pantry inventory</b></td></tr>
+<tr><td colspan="2"><img src="docs/images/pantry-desktop.png" alt="Pantry with stock grouped by storage locations"></td></tr>
+<tr><td colspan="2"><b>Weekly meal planner</b></td></tr>
+<tr><td colspan="2"><img src="docs/images/meal-planner.png" alt="Weekly dinner planner"></td></tr>
+</table>
+
+</details>
+
+*Screenshots show the actual application against fictional, disposable mock data; no real household information was used.*
+
+**Project status:** Early alpha — intended for curious self-hosters and testers, not a production-ready consumer appliance. See the [roadmap](ROADMAP.md), [changelog](CHANGELOG.md), [contributing guide](CONTRIBUTING.md), and [security policy](SECURITY.md).
+
 ## What you can do
 
 - See tonight's dinner, upcoming meals, and items running low on your dashboard.
@@ -248,6 +270,8 @@ Pantrybox supports an optional Original TRMNL (800 × 480) e-ink dashboard for d
 See [TRMNL display setup](trmnl/README.md) and the [publisher and timer guide](docs/phase-8b-trmnl-publisher.md). Do not put the webhook URL in Git.
 
 ## Development and contributions
+
+Please read the [contributing guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md) before submitting changes. Report security concerns according to [SECURITY.md](SECURITY.md).
 
 The frontend uses React, TypeScript, and Vite. The backend uses Python and FastAPI; Nginx serves the built frontend in Docker. Grocy integration is handled by the backend.
 
