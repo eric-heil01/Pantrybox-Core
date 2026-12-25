@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security policy
+    url: https://github.com/eric-heil01/Pantrybox-Core/blob/main/SECURITY.md
+    about: Guidance for privately reporting security concerns. Do not include vulnerability details in public issues.
